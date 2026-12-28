@@ -122,14 +122,13 @@
           <span id="headerTripBadge">Trip: Erandwane → Wakad (20 kWh)</span>
         </div>
 
-        <select
-          id="tripSelector"
-          aria-label="Select Trip"
-          class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 cursor-pointer transition"
-        >
-          <option value="erandwane_wakad">Erandwane → Wakad</option>
-          <option value="kothrud_swargate">Kothrud → Swargate</option>
-        </select>
+        <form id="routeForm" class="flex flex-wrap gap-2">
+          <select id="fromState" aria-label="From state" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm text-slate-100 w-36"><option value="">From state</option><option>Andhra Pradesh</option><option>Arunachal Pradesh</option><option>Assam</option><option>Bihar</option><option>Chhattisgarh</option><option>Goa</option><option>Gujarat</option><option>Haryana</option><option>Himachal Pradesh</option><option>Jharkhand</option><option>Karnataka</option><option>Kerala</option><option>Madhya Pradesh</option><option>Maharashtra</option><option>Manipur</option><option>Meghalaya</option><option>Mizoram</option><option>Nagaland</option><option>Odisha</option><option>Punjab</option><option>Rajasthan</option><option>Sikkim</option><option>Tamil Nadu</option><option>Telangana</option><option>Tripura</option><option>Uttar Pradesh</option><option>Uttarakhand</option><option>West Bengal</option><option>Andaman and Nicobar Islands</option><option>Chandigarh</option><option>Dadra and Nagar Haveli and Daman and Diu</option><option>Delhi</option><option>Jammu and Kashmir</option><option>Ladakh</option><option>Lakshadweep</option><option>Puducherry</option></select>
+          <input id="fromInput" placeholder="From city / area" aria-label="From" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm text-slate-100 w-36" />
+          <select id="toState" aria-label="To state" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm text-slate-100 w-36"><option value="">To state</option><option>Andhra Pradesh</option><option>Arunachal Pradesh</option><option>Assam</option><option>Bihar</option><option>Chhattisgarh</option><option>Goa</option><option>Gujarat</option><option>Haryana</option><option>Himachal Pradesh</option><option>Jharkhand</option><option>Karnataka</option><option>Kerala</option><option>Madhya Pradesh</option><option>Maharashtra</option><option>Manipur</option><option>Meghalaya</option><option>Mizoram</option><option>Nagaland</option><option>Odisha</option><option>Punjab</option><option>Rajasthan</option><option>Sikkim</option><option>Tamil Nadu</option><option>Telangana</option><option>Tripura</option><option>Uttar Pradesh</option><option>Uttarakhand</option><option>West Bengal</option><option>Andaman and Nicobar Islands</option><option>Chandigarh</option><option>Dadra and Nagar Haveli and Daman and Diu</option><option>Delhi</option><option>Jammu and Kashmir</option><option>Ladakh</option><option>Lakshadweep</option><option>Puducherry</option></select>
+          <input id="toInput" placeholder="To city / area" aria-label="To" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs sm:text-sm text-slate-100 w-36" />
+          <button id="findBtn" class="px-3 py-2 rounded-xl bg-cyan-600 text-white text-xs sm:text-sm font-semibold">Find route</button>
+        </form>
 
         <button
           id="resetTripBtn"
@@ -229,7 +228,7 @@
 
       <!-- Prototype Footer Note -->
       <p class="text-[11px] text-slate-500 text-center pb-2">
-        TruePlug prototype &middot; Smart Mobility Innovation Challenge 2026 (AIT Pune) &middot; Simulated Pune telemetry
+        TruePlug prototype &middot; Smart Mobility Innovation Challenge 2026 (AIT Pune) &middot; Simulated charger telemetry
       </p>
     </aside>
   </main>
@@ -569,7 +568,8 @@
       const bounds = L.latLngBounds([
         [ORIGIN.lat, ORIGIN.lng],
         [DESTINATION.lat, DESTINATION.lng],
-        ...stationsState.map(s => [s.lat, s.lng])
+        ...stationsState.map(s => [s.lat, s.lng]),
+        ...(TRIPS[currentTripKey].path || [])
       ]);
       map.fitBounds(bounds, { padding: [45, 45] });
     }
@@ -651,7 +651,7 @@
       const overlay = document.getElementById('mapRouteOverlay');
       if (ranked.recommended) {
         const rec = ranked.recommended;
-        const routeCoords = [
+        const routeCoords = activeTrip.path || [
           [ORIGIN.lat, ORIGIN.lng],
           [rec.lat, rec.lng],
           [DESTINATION.lat, DESTINATION.lng]
@@ -919,13 +919,63 @@
     /*************************************************************************
      * 6. INITIALIZATION
      *************************************************************************/
+
+    // Any-to-any routing inside India: OpenStreetMap search + OSRM roads
+    async function getJson(url) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('Map service is busy. Try again in a moment.');
+      return r.json();
+    }
+    async function geocode(q) {
+      const d = await getJson('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=' + encodeURIComponent(q));
+      if (!d.length) throw new Error('Place not found: ' + q);
+      return { lat: Number(d[0].lat), lng: Number(d[0].lon) };
+    }
+    async function findRoute(e) {
+      e.preventDefault();
+      const clean = id => document.getElementById(id).value.replace(/[<>&"']/g, '').trim();
+      const pick = k => [clean(k + 'Input'), document.getElementById(k + 'State').value].filter(Boolean).join(', ');
+      const from = pick('from'), to = pick('to');
+      if (!from || !to) return showToast('Choose a state or type a place for both From and To.');
+      const btn = document.getElementById('findBtn');
+      btn.disabled = true; btn.textContent = 'Finding…';
+      try {
+        const a = await geocode(from);
+        await new Promise(r => setTimeout(r, 1100)); // search limit: 1 request per second
+        const b = await geocode(to);
+        const d = await getJson(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`);
+        if (d.code !== 'Ok') throw new Error('No road route found.');
+        const route = d.routes[0];
+        const path = route.geometry.coordinates.map(c => [c[1], c[0]]);
+        const demo = [
+          { rated_kw: 60, actual_kw: 0, heartbeat_age_min: 12, recent_dropoffs: 3, error_code: 'ConnectorLockFailure', queue_min: 0 },
+          { rated_kw: 50, actual_kw: 18, recent_dropoffs: 1, queue_min: 6 },
+          { rated_kw: 60, actual_kw: 55, queue_min: 8 },
+          { rated_kw: 30, actual_kw: 28, queue_min: 2 }
+        ];
+        const stations = demo.map((x, i) => {
+          const t = 0.35 + i * 0.1;
+          const [lat, lng] = path[Math.floor((path.length - 1) * t)];
+          return { station_id: `DEMO_0${i + 1}`, name: `DEMO_0${i + 1} — Simulated charger`, lat, lng,
+            port_id: `CCS_0${i + 1}`, heartbeat_age_min: 1, recent_dropoffs: 0, error_code: null,
+            drive_min: Math.round(route.duration * t / 60), ...x };
+        });
+        TRIPS.custom = { id: 'custom', label: `${from} → ${to} (${Math.round(route.distance / 1000)} km)`,
+          originShort: from, destShort: to, path, stations,
+          origin: { name: `${from} (Origin)`, ...a }, destination: { name: `${to} (Destination)`, ...b } };
+        switchTrip('custom');
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false; btn.textContent = 'Find route';
+      }
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
       initMap();
       renderApp();
 
-      document.getElementById('tripSelector').addEventListener('change', (e) => {
-        switchTrip(e.target.value);
-      });
+      document.getElementById('routeForm').addEventListener('submit', findRoute);
 
       document.getElementById('energySlider').addEventListener('input', (e) => {
         energyKwh = Number(e.target.value);
